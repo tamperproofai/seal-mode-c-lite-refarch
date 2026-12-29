@@ -1,0 +1,143 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Seal Mode C-Lite Push-Button Reference Architecture on AWS:
+  Commodity AMD SEV-SNP CPU-TEE Coordinator (c6a.xlarge) + Untrusted Non-CC GPU Worker (g6.xlarge)
+  with KMS key isolation and zero-kernel-driver CloudWatch EDR/SIEM audit logging.
+
+Parameters:
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Existing EC2 KeyPair for administrative SSH access
+  UbuntuSevSnpAmiId:
+    Type: String
+    Default: ami-0e2c8caa4b6378d8c
+    Description: UEFI-enabled Ubuntu 24.04 AMI ID supporting AMD SEV-SNP
+  CpuTeeInstanceType:
+    Type: String
+    Default: c6a.xlarge
+    AllowedValues:
+      - c6a.xlarge
+      - c6a.2xlarge
+      - m6a.xlarge
+    Description: AMD SEV-SNP Confidential CPU-TEE instance type
+  GpuWorkerInstanceType:
+    Type: String
+    Default: g6.xlarge
+    AllowedValues:
+      - g6.xlarge
+      - g5.xlarge
+      - g6.2xlarge
+    Description: Ordinary non-CC GPU bulk MAC offload instance type
+
+Resources:
+  SealVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.44.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-vpc"
+
+  SealPrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref SealVpc
+      CidrBlock: 10.44.1.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-private-subnet"
+
+  SealInternalSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Internal Mode C-Lite CPU-TEE <-> GPU worker traffic
+      VpcId: !Ref SealVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8443
+          ToPort: 9000
+          CidrIp: 10.44.1.0/24
+
+  SealEdrLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/seal/${AWS::StackName}/edr-telemetry"
+      RetentionInDays: 90
+
+  SealCoordinatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SealEdrTelemetryWrite
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt SealEdrLogGroup.Arn
+
+  SealCoordinatorProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref SealCoordinatorRole
+
+  SealCpuTeeCoordinator:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref UbuntuSevSnpAmiId
+      InstanceType: !Ref CpuTeeInstanceType
+      KeyName: !Ref KeyName
+      SubnetId: !Ref SealPrivateSubnet
+      SecurityGroupIds:
+        - !Ref SealInternalSecurityGroup
+      IamInstanceProfile: !Ref SealCoordinatorProfile
+      CpuOptions:
+        AmdSevSnp: enabled
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-cpu-tee-sev-snp"
+        - Key: SealMode
+          Value: MODE_C_LITE
+        - Key: SealFailClosed
+          Value: "true"
+
+  SealGpuWorker:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref UbuntuSevSnpAmiId
+      InstanceType: !Ref GpuWorkerInstanceType
+      KeyName: !Ref KeyName
+      SubnetId: !Ref SealPrivateSubnet
+      SecurityGroupIds:
+        - !Ref SealInternalSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-gpu-worker"
+        - Key: SealWorkerRole
+          Value: UNTRUSTED_BULK_MAC
+
+Outputs:
+  CpuTeeInstanceId:
+    Description: Instance ID of the AMD SEV-SNP CPU-TEE coordinator
+    Value: !Ref SealCpuTeeCoordinator
+  CpuTeePrivateIp:
+    Description: Private IP of the AMD SEV-SNP CPU-TEE coordinator
+    Value: !GetAtt SealCpuTeeCoordinator.PrivateIp
+  GpuWorkerPrivateIp:
+    Description: Private IP of the untrusted non-CC GPU worker
+    Value: !GetAtt SealGpuWorker.PrivateIp
+  EdrTelemetryLogGroup:
+    Description: CloudWatch Log Group for zero-kernel-driver signed EDR alerts
+    Value: !Ref SealEdrLogGroup

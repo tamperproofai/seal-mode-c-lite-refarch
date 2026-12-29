@@ -1,0 +1,48 @@
+services:
+  seal-c-lite-coordinator:
+    build:
+      context: ../../../..
+      dockerfile: v13/deploy/mode-c-lite/docker/Dockerfile.mode-c-lite
+    image: tamperproofai/seal-mode-c-lite:v33
+    container_name: seal-c-lite-coordinator
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - IPC_LOCK # required for mlock() pinning of per-pass CSPRNG & A_cpu shares
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    environment:
+      SEAL_MODE: "MODE_C_LITE"
+      SEAL_ARCH_PRIVACY: "2"
+      SEAL_FAIL_CLOSED: "1"
+      SEAL_GPU_WORKER_URL: "http://seal-gpu-worker:9000"
+      SEAL_EDR_WEBHOOK_URL: "${SEAL_EDR_WEBHOOK_URL:-}"
+    ports:
+      - "8443:8443"
+    volumes:
+      - ${SEAL_MODEL_DIR:-./models}:/models:ro
+    networks:
+      - seal-internal
+
+  seal-gpu-worker:
+    image: nvidia/cuda:12.4.1-runtime-ubuntu22.04
+    container_name: seal-gpu-worker
+    restart: unless-stopped
+    command: ["sleep", "infinity"]
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      SEAL_WORKER_ROLE: "UNTRUSTED_BULK_MAC"
+    networks:
+      - seal-internal
+
+networks:
+  seal-internal:
+    driver: bridge
